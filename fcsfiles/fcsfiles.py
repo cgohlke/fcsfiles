@@ -1,6 +1,6 @@
 # fcsfiles.py
 
-# Copyright (c) 2012-2026, Christoph Gohlke
+# Copyright (c) 2012-2027, Christoph Gohlke
 # All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
@@ -29,6 +29,10 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+# Any code or documentation derived from this source or its documentation,
+# including ports, translations, and reimplementations, whether produced by
+# humans or AI, MUST retain the above copyright notice and the license text.
+
 """Read fluorescence correlation spectroscopy (FCS) data files.
 
 Fcsfiles is a Python library to read Carl Zeiss(r) ConfoCor(r) RAW and ASCII
@@ -36,7 +40,7 @@ measurement data files.
 
 :Author: `Christoph Gohlke <https://www.cgohlke.com>`_
 :License: BSD-3-Clause
-:Version: 2026.1.8
+:Version: 2027.1.1
 :DOI: `10.5281/zenodo.17905094 <https://doi.org/10.5281/zenodo.17905094>`_
 
 Quickstart
@@ -47,7 +51,8 @@ Install the fcsfiles package and all dependencies from the
 
     python -m pip install -U fcsfiles
 
-See `Examples`_ for using the programming interface.
+See `Examples`_ and `Documentation <https://www.cgohlke.com/docs/fcsfiles/>`_
+for using the programming interface.
 
 Source code and support are available on
 `GitHub <https://github.com/cgohlke/fcsfiles>`_.
@@ -58,26 +63,22 @@ Requirements
 This revision was tested with the following requirements and dependencies
 (other versions may work):
 
-- `CPython <https://www.python.org>`_ 3.11.9, 3.12.10, 3.13.11, 3.14.2 64-bit
-- `NumPy <https://pypi.org/project/numpy/>`_ 2.4.0
+- `CPython <https://www.python.org>`_ 3.12.10, 3.13.17, 3.14.11, 3.15.3 64-bit
+- `Numpy <https://pypi.org/project/numpy>`_ 2.6.0
 
 Revisions
 ---------
 
+2027.1.1
+
+- Fix parsing negative, mixed integer/float, and 1D arrays in ConfoCor3Fcs.
+- Fix parsing blank lines and indices greater than 99 in ConfoCor3Fcs.
+- Fix reading ConfoCor2Raw files with incomplete last data word.
+- Raise ValueError if bin size is less than one clock unit.
+- Raise TypeError if fcs_bincount data is not tuple or list.
+- Drop support for Python 3.11 and numpy < 2.3.
+
 2026.1.8
-
-- Improve code quality.
-
-2025.12.12
-
-- Drop support for Python 3.10, support Python 3.14.
-
-2025.1.1
-
-- Improve type hints.
-- Drop support for Python 3.9, support Python 3.13.
-
-2024.5.24
 
 - …
 
@@ -91,14 +92,12 @@ Notes
 The use of this implementation may be subject to patent or license
 restrictions.
 
-The API is not stable yet and is expected to change between revisions.
-
 This module does *not* read flow cytometry standard FCS files.
 
 Examples
 --------
 
-Read the CountRateArray from a ConfoCor3 ASCII file as a numpy array:
+Read the CountRateArray from a ConfoCor3 ASCII file as a NumPy array:
 
 >>> fcs = ConfoCor3Fcs('ConfoCor3.fcs')
 >>> fcs['FcsData']['FcsEntry'][0]['FcsDataSet']['CountRateArray'].shape
@@ -149,7 +148,7 @@ Read data and metadata from a ConfoCor2 RAW file:
 
 from __future__ import annotations
 
-__version__ = '2026.1.8'
+__version__ = '2027.1.1'
 
 __all__ = [
     'ConfoCor2Raw',
@@ -161,7 +160,7 @@ __all__ = [
 
 import os
 import struct
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 import numpy
 
@@ -179,7 +178,8 @@ class ConfoCor3Fcs(dict[str, Any]):
     No specification is available. The encoding is 'Windows-1252'.
 
     Parameters:
-        filename: Name of file to open.
+        filename:
+            Name of file to open.
 
     """
 
@@ -206,7 +206,9 @@ class ConfoCor3Fcs(dict[str, Any]):
             key: str | None = None
             for line in fh:
                 line = line.lstrip()  # noqa: PLW2901
-                if line[0].isdigit():
+                if not line:
+                    continue
+                if line[0].isdigit() or (array != [] and line[0] in '+-.'):
                     if array is None:
                         array = [line]
                     else:
@@ -214,10 +216,11 @@ class ConfoCor3Fcs(dict[str, Any]):
                     continue
                 if array:
                     assert key is not None
-                    shape = tuple(int(s) for s in current[key].split())
-                    dtype = 'f8' if '.' in array[0] else 'i8'
+                    shape = tuple(int(s) for s in str(current[key]).split())
+                    text = ''.join(array)
+                    dtype = 'f8' if any(c in text for c in '.eE') else 'i8'
                     ndarray = numpy.fromstring(
-                        ''.join(array), dtype=dtype, sep=' '
+                        text, dtype=dtype, sep=' '
                     ).reshape(shape)
                     current[key] = ndarray
                     del ndarray
@@ -225,7 +228,7 @@ class ConfoCor3Fcs(dict[str, Any]):
                 elif array is None:
                     # work around https://github.com/numpy/numpy/issues/1714
                     assert key is not None
-                    shape = tuple(int(s) for s in current[key].split())
+                    shape = tuple(int(s) for s in str(current[key]).split())
                     current[key] = numpy.zeros(shape)
                     array = []
                 if line.startswith('BEGIN'):
@@ -234,9 +237,7 @@ class ConfoCor3Fcs(dict[str, Any]):
                     key = key.strip()
                     val = {'_value': int(valstr.strip())}
                     if key[-1].isdigit():
-                        key = key[:-1]
-                        if key[-1].isdigit():
-                            key = key[:-1]
+                        key = key.rstrip('0123456789')
                         if key in current:
                             current[key].append(val)
                         else:
@@ -263,9 +264,7 @@ class ConfoCor3Fcs(dict[str, Any]):
                             except (ValueError, TypeError):
                                 pass
                     if key[-1].isdigit():
-                        key = key[:-1]
-                        if key[-1].isdigit():
-                            key = key[:-1]
+                        key = key.rstrip('0123456789')
                         if key in current:
                             current[key].append(value)
                         else:
@@ -273,6 +272,7 @@ class ConfoCor3Fcs(dict[str, Any]):
                     else:
                         current[key] = value
 
+    @override
     def __str__(self) -> str:
         result = [ConfoCor3Fcs.HEADER]
 
@@ -300,9 +300,10 @@ class ConfoCor3Fcs(dict[str, Any]):
                 )
                 fmt = '{}' if value.dtype.kind in 'iu' else '{:.8f}'
                 sep = '\t '
+                rows = value[:, None] if value.ndim == 1 else value
                 result.extend(
-                    f'{indent}{sep.join(fmt.format(v) for v in value[i])}'
-                    for i in range(size)
+                    f'{indent}{sep.join(fmt.format(v) for v in row)}'
+                    for row in rows
                 )
             elif key != '_value':
                 result.append(f'{indent}{key}{idxstr} = {value}')
@@ -324,7 +325,7 @@ class ConfoCor3Fcs(dict[str, Any]):
         return '\n'.join(result)
 
     def close(self) -> None:
-        """Close open file."""
+        """Do nothing. The file is closed after parsing."""
 
     def __enter__(self) -> Self:
         return self
@@ -341,11 +342,12 @@ class ConfoCor3Fcs(dict[str, Any]):
 class ConfoCor3Raw:
     """Carl Zeiss ConfoCor3 raw data file.
 
-    Based on "Confocor3 Raw Data Specification. 2 May 2007. by efg, Stowers
-    Institute for Medical Research."
+    Based on "Confocor3 Raw Data Specification. 2 May 2007.
+    by efg, Stowers Institute for Medical Research."
 
     Parameters:
-        filename: Name of file to open.
+        filename:
+            Name of file to open.
 
     """
 
@@ -355,7 +357,7 @@ class ConfoCor3Raw:
     """ConfoCor3 file header."""
 
     channel: int
-    """Number of channels."""
+    """Zero based channel index."""
 
     measurement_position: int
     """Zero based measurement position."""
@@ -370,7 +372,7 @@ class ConfoCor3Raw:
     """Sampling frequency in Hz."""
 
     measurement_identifier: str
-    """Hex form of four 32-bit little-endian integers without leading 0.
+    """Hex form of four 32-bit little-endian integers without leading zeros.
 
     It is the same for all channels of the same repetition.
     """
@@ -390,18 +392,22 @@ class ConfoCor3Raw:
             msg = 'not a ConfoCor3 raw data file'
             raise ValueError(msg)
         self.file_identifier = header
-        self.channel = int(header.strip().rsplit(b' ', 1)[-1]) - 1
-        (
-            measureid,
-            self.measurement_position,
-            self.kinetic_index,
-            self.repetition_number,
-            self.frequency,
-            _,
-        ) = struct.unpack('<16sIIII32s', self._fh.read(64))
-        measureid = struct.unpack('<IIII', measureid)
-        measureid = ''.join(f'{i:x}' for i in measureid)
-        self.measurement_identifier = measureid.replace('L', '')
+        try:
+            self.channel = int(header.strip().rsplit(b' ', 1)[-1]) - 1
+            (
+                measureid,
+                self.measurement_position,
+                self.kinetic_index,
+                self.repetition_number,
+                self.frequency,
+                _,
+            ) = struct.unpack('<16sIIII32s', self._fh.read(64))
+        except Exception:
+            self._fh.close()
+            raise
+        self.measurement_identifier = ''.join(
+            f'{i:x}' for i in struct.unpack('<IIII', measureid)
+        )
 
     @property
     def filename(self) -> str:
@@ -430,11 +436,8 @@ class ConfoCor3Raw:
                 specifying size or number of bins.
 
         Returns:
-            One or two arrays.
-
-            1. Lower range of bins in units of seconds.
-            2. If binning, times of events in detector clock units and
-               number of events in each bin.
+            Event times in detector clock units, or if binning, lower bin
+            edges in seconds and number of events in each bin.
 
         """
         self._fh.seek(128 + skip * 4)
@@ -446,6 +449,7 @@ class ConfoCor3Raw:
         result = fcs_bincount((times,), self.frequency, **kwargs)
         return result[0], result[1][0]
 
+    @override
     def __str__(self) -> str:
         return '\n '.join(
             (
@@ -491,14 +495,15 @@ class ConfoCor2Raw:
     and data compression scheme.
 
     Parameters:
-        filename: Name of file to open.
+        filename:
+            Name of file to open.
 
     """
 
     HEADER = b'ConfoCor 2 - Raw data file 1.0'
 
     file_identifier: bytes
-    """ConfoCor 2 file header."""
+    """ConfoCor2 file header."""
 
     channels: int
     """Number of channels (always 2)."""
@@ -551,6 +556,8 @@ class ConfoCor2Raw:
         data = numpy.fromfile(
             self._fh, dtype='u1', count=count * 2 if count >= 0 else -1
         )
+        # truncated files may end with an incomplete data word
+        data = data[: len(data) // 2 * 2]
         # accumulate clock time
         times: NDArray[Any] = numpy.empty((len(data) // 2, 4), dtype='u8')
         times[:, 0] = data[::2]
@@ -569,6 +576,7 @@ class ConfoCor2Raw:
         result = fcs_bincount((ch0, ch1), self.frequency, **kwargs)
         return result[0], result[1][0], result[1][1]
 
+    @override
     def __str__(self) -> str:
         return '\n '.join(
             (
@@ -601,7 +609,7 @@ def fcs_bincount(
     bins: int | None = None,
     binspm: int | None = None,
 ) -> tuple[NDArray[Any], tuple[NDArray[Any], ...]]:
-    """Count number of events in bins.
+    """Count events in bins.
 
     Parameters:
         data:
@@ -609,19 +617,22 @@ def fcs_bincount(
         frequency:
             Sampling frequency in Hz.
         binsize:
-            Time interval in multiple of sampling frequency, in which to bin
-            events.
+            Bin width in detector clock units.
         bins:
-            Number of bins if `binsize` is *None*.
+            Maximum number of bins if ``binsize`` is ``None``.
         binspm:
-            Number of bins per minute if `binsize` and `bins` are *None*.
+            Number of bins per minute if ``binsize`` and ``bins`` are ``None``.
 
     Returns:
+        Tuple of lower range of bins and number of events.
+
         - Lower range of bins in units of seconds.
         - Number of events in each bin for each channel.
 
     """
-    assert type(data) in (tuple, list)
+    if not isinstance(data, (tuple, list)):
+        msg = f'data must be a tuple or list, not {type(data).__name__}'
+        raise TypeError(msg)
     if binsize is None:
         if bins is None:
             if binspm is None:
@@ -629,20 +640,20 @@ def fcs_bincount(
                 raise ValueError(msg)
             binsize = int(60 * frequency) // binspm
         else:
-            size = int(max((ch[-1] if ch.size else 0) for ch in data))
+            size = int(
+                max(((ch[-1] if ch.size else 0) for ch in data), default=0)
+            )
             binsize = size // bins + 1
-    for ch in data:
-        ch //= int(binsize)  # noqa: PLW2901 - ch is ndarray
-    size = int(max((ch[-1] if ch.size else 0) for ch in data) + 1)
+    if binsize < 1:
+        msg = f'{binsize=} is less than one clock unit'
+        raise ValueError(msg)
+    binned_data = tuple(ch // int(binsize) for ch in data)
+    del data
+    size = int(
+        max(((ch[-1] if ch.size else 0) for ch in binned_data), default=0) + 1
+    )
     times = numpy.linspace(
         0, size * binsize / float(frequency), size, endpoint=False
     )
-    # FIXME: work around https://github.com/numpy/numpy/issues/823
-    if size < 2**31:
-        # use 32 bit signed int if possible
-        dataiter = (ch.astype('i4') for ch in data)
-    else:
-        # else use a signed view; fails on 32 bit
-        dataiter = (ch.view('i8') for ch in data)
-    bincounts = tuple(numpy.bincount(ch, minlength=size) for ch in dataiter)
+    bincounts = tuple(numpy.bincount(ch, minlength=size) for ch in binned_data)
     return times, bincounts
