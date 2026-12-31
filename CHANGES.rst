@@ -1,5 +1,17 @@
+..
+  This file is updated by setup.py. Do not edit.
+
 Revisions
----------
+=========
+
+2027.1.1
+
+- Fix parsing negative, mixed integer/float, and 1D arrays in ConfoCor3Fcs.
+- Fix parsing blank lines and indices greater than 99 in ConfoCor3Fcs.
+- Fix reading ConfoCor2Raw files with incomplete last data word.
+- Raise ValueError if bin size is less than one clock unit.
+- Raise TypeError if fcs_bincount data is not tuple or list.
+- Drop support for Python 3.11 and numpy < 2.3.
 
 2026.1.8
 
